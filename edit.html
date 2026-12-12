@@ -77,6 +77,14 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
 .pic .none { width: 96px; height: 60px; border-radius: 6px; border: 1px dashed var(--line); display: grid; place-items: center; font-size: 12px; color: var(--soft); }
 .pic input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
 
+.pic input[type=text] { flex: 1 1 180px; min-width: 0; padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 13.5px; }
+.shotrow { display: grid; grid-template-columns: 72px minmax(0, 1fr) auto; gap: 8px; align-items: center; margin-top: 6px; }
+.shotrow img { width: 72px; height: 50px; object-fit: cover; border-radius: 6px; border: 1px solid var(--line); background: #fff; }
+.shotrow input { width: 100%; padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #fff; }
+label.check { display: flex; align-items: center; gap: 8px; margin-top: 12px; font-size: 14px; font-weight: 600; }
+label.check input { width: 17px; height: 17px; }
+.bar input[type=file] { position: absolute; width: 1px; height: 1px; opacity: 0; }
+
 .tabs { display: none; }
 @media (max-width: 900px) {
   .work { grid-template-columns: 1fr; }
@@ -92,6 +100,7 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
   <h1>Portfolio editor</h1>
   <span class="status" id="status" role="status"></span>
   <span class="tabs"><button class="b ghost" id="tab" type="button">Show preview</button></span>
+  <label class="b ghost">Open a content.js file<input id="openfile" type="file" accept=".js,text/javascript"></label>
   <button class="b ghost" id="copy" type="button">Copy file text</button>
   <button class="b main" id="save" type="button">Download content.js</button>
 </div>
@@ -148,7 +157,8 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
       push();
       var text = JSON.stringify(data);
       try { localStorage.setItem(KEY, text); draftSaved = true; } catch (e) { draftSaved = false; }
-      var size = text.length > 900000 ? ' · file size ' + (text.length / 1048576).toFixed(1) + ' MB' : '';
+      var mb = text.length / 1048576;
+      var size = mb > 0.9 ? ' · file size ' + mb.toFixed(1) + ' MB' + (mb > 4 ? ' (heavy: put big pictures in the files folder and type their file name instead)' : '') : '';
       status.textContent = (canon(data) === fileCanon ? 'No changes' : 'Changes not downloaded yet') + size + (draftSaved ? '' : ' · too large to keep in this browser, download before you close');
     }, 250);
   }
@@ -187,9 +197,12 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
     sel.addEventListener('change', function () { if (sel.value === '') delete obj[key]; else obj[key] = sel.value; (after || changed)(); });
     var l = h('label', { class: 'f', text: label }); l.appendChild(sel); return l;
   }
-  function tools(arr, i, what) {
+  function tools(arr, i, what, copy) {
     function act(fn) { return function (e) { e.preventDefault(); e.stopPropagation(); fn(); redraw(); }; }
     return h('span', { class: 'tools' }, [
+      copy ? h('button', { class: 'b sm', type: 'button', title: 'Make a copy', 'aria-label': 'Make a copy of this ' + what, text: '⧉', onclick: act(function () {
+        var twin = JSON.parse(JSON.stringify(arr[i])); twin.title = (twin.title || '') + ' (copy)'; delete twin.featured; arr.splice(i + 1, 0, twin); open.set(twin, true);
+      }) }) : null,
       h('button', { class: 'b sm', type: 'button', title: 'Move up', 'aria-label': 'Move ' + what + ' up', disabled: i === 0, text: '↑', onclick: act(function () { arr.splice(i - 1, 0, arr.splice(i, 1)[0]); }) }),
       h('button', { class: 'b sm', type: 'button', title: 'Move down', 'aria-label': 'Move ' + what + ' down', disabled: i === arr.length - 1, text: '↓', onclick: act(function () { arr.splice(i + 1, 0, arr.splice(i, 1)[0]); }) }),
       h('button', { class: 'b sm del', type: 'button', title: 'Delete', 'aria-label': 'Delete ' + what, text: '✕', onclick: function (e) {
@@ -215,7 +228,7 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
       var line = h('div', { class: 'mini' + (keys.length === 1 ? ' one' : '') });
       keys.forEach(function (k, j) {
         var isText = keys.length === 1 && typeof row === 'string';
-        var inp = area ? h('textarea', { 'aria-label': hints[j] }) : h('input', { type: 'text', placeholder: hints[j], 'aria-label': hints[j] });
+        var inp = area ? h('textarea', { 'aria-label': hints[j], placeholder: hints[j] }) : h('input', { type: 'text', placeholder: hints[j], 'aria-label': hints[j] });
         inp.value = isText ? row : (row[k] == null ? '' : row[k]);
         inp.addEventListener('input', function () { if (isText) arr[i] = inp.value; else row[k] = inp.value; changed(); });
         line.appendChild(inp);
@@ -227,41 +240,78 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
       owner[key] = arr; arr.push(typeof blank === 'string' ? '' : JSON.parse(JSON.stringify(blank))); redraw();
     } })]));
   }
-  // A picture is made small and stored inside content.js, so there is no second file to upload.
+  // A chosen picture is made small and stored inside content.js, so there is no second file to upload.
+  // A big or often-changed picture can instead live in the files folder and be named here.
+  function shrink(file, side, done) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var img = new Image();
+      img.onload = function () {
+        var k = Math.min(1, side / Math.max(img.width, img.height));
+        var c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+        var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
+        done(c.toDataURL('image/jpeg', 0.8));
+      };
+      img.onerror = function () { status.textContent = 'That file is not a picture this browser can read.'; done(''); };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
   function picture(obj, key, label, side) {
     var wrap = h('div', {}, [h('p', { class: 'cap', text: label })]), line = h('div', { class: 'pic' });
-    var cur = obj[key] || '', isFile = cur && cur.indexOf('data:') !== 0;
+    var cur = obj[key] || '', stored = cur.indexOf('data:') === 0;
     line.appendChild(cur ? h('img', { src: cur, alt: '' }) : h('span', { class: 'none', text: 'No picture' }));
     var input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', 'aria-label': label });
     input.addEventListener('change', function () {
       var f = input.files && input.files[0]; if (!f) return;
-      var reader = new FileReader();
-      reader.onload = function () {
-        var img = new Image();
-        img.onload = function () {
-          var k = Math.min(1, side / Math.max(img.width, img.height));
-          var c = document.createElement('canvas'); c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
-          var g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(img, 0, 0, c.width, c.height);
-          obj[key] = c.toDataURL('image/jpeg', 0.82); redraw();
-        };
-        img.onerror = function () { status.textContent = 'That file is not a picture this browser can read.'; };
-        img.src = reader.result;
-      };
-      reader.readAsDataURL(f);
+      shrink(f, side, function (url) { if (url) { obj[key] = url; redraw(); } });
     });
     var pick = h('label', { class: 'b sm', text: cur ? 'Change picture' : 'Choose picture' }); pick.appendChild(input);
     line.appendChild(pick);
     if (cur) line.appendChild(h('button', { class: 'b sm del', type: 'button', text: 'Remove', onclick: function () { obj[key] = ''; redraw(); } }));
+    var name = h('input', { type: 'text', placeholder: 'or a file name: files/picture.jpg', 'aria-label': label + ', file name or link' });
+    name.value = stored ? '' : cur;
+    name.addEventListener('change', function () { obj[key] = name.value.trim(); redraw(); });
+    line.appendChild(name);
     wrap.appendChild(line);
-    if (isFile) wrap.appendChild(h('span', { class: 'hint', text: 'Using the file "' + cur + '" from the website folder.' }));
+    return wrap;
+  }
+  // More pictures of one entry: screenshots of an app, photos of an event, pages of a certificate.
+  function gallery(it) {
+    var wrap = h('div', {}, [h('p', { class: 'cap', text: 'More pictures (screenshots, photos). Visitors can open each one large.' })]);
+    var list = it.gallery || [];
+    list.forEach(function (g, i) {
+      var cap = h('input', { type: 'text', placeholder: 'Caption (optional)', 'aria-label': 'Caption' }); cap.value = g.caption || '';
+      cap.addEventListener('input', function () { g.caption = cap.value; changed(); });
+      wrap.appendChild(h('div', { class: 'shotrow' }, [h('img', { src: g.image, alt: '' }), cap, tools(list, i, 'picture')]));
+    });
+    var input = h('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp', multiple: 'multiple', 'aria-label': 'Add pictures' });
+    input.addEventListener('change', function () {
+      var files = Array.prototype.slice.call(input.files || []), left = files.length;
+      if (!left) return;
+      it.gallery = list;
+      files.forEach(function (f) { shrink(f, 1100, function (url) { if (url) list.push({ image: url, caption: '' }); if (--left === 0) redraw(); }); });
+    });
+    var pick = h('label', { class: 'b sm', text: '+ Add pictures' }); pick.appendChild(input);
+    var name = h('input', { type: 'text', placeholder: 'or a file name: files/screen-1.jpg', 'aria-label': 'Add a picture by file name or link' });
+    name.addEventListener('change', function () { var v = name.value.trim(); if (!v) return; it.gallery = list; list.push({ image: v, caption: '' }); redraw(); });
+    wrap.appendChild(h('div', { class: 'pic' }, [pick, name]));
     return wrap;
   }
 
   // ---- one entry (a degree, a job, an internship, a paper, a project, a certificate …) ----
+  function appEntry() {
+    var it = blankEntry();
+    it.title = 'New app'; it.when = 'App'; it.cover = 'App';
+    it.facts = [{ label: 'Version', value: '' }, { label: 'Works on', value: '' }, { label: 'Licence', value: '' }];
+    it.stepsTitle = 'How to install'; it.steps = ['', '', ''];
+    it.links = [{ label: 'Download for Android', url: '' }, { label: 'Download for Windows', url: '' }, { label: 'Get a licence', url: '' }];
+    return it;
+  }
   function blankEntry() { return { when: '', badge: '', title: 'New entry', meta: '', cover: '', coverNote: '', image: '', text: '', facts: [], stats: [], tags: [], links: [] }; }
   function itemBox(s, items, i) {
     var it = items[i];
-    return box(it, 'item', it.title, it.when || '', tools(items, i, 'entry'), function (inner, rename) {
+    return box(it, 'item', it.title, it.when || '', tools(items, i, 'entry', true), function (inner, rename) {
       inner.appendChild(field(it, 'title', 'Title', { onchange: function (v) { rename(v); route = entryRoute(s, it); }, hint: 'Degree, job title, paper, project or certificate name' }));
       inner.appendChild(h('div', { class: 'row2' }, [
         field(it, 'when', 'Date or small label', { hint: '2024 – 2026, Certificate …' }),
@@ -274,11 +324,31 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
         field(it, 'coverNote', 'Small line under them', { hint: 'Data Science' })
       ]));
       inner.appendChild(field(it, 'text', 'Full description', { area: true, rows: 6, note: 'Leave an empty line to start a new paragraph. Put **two stars** around words to make them bold.' }));
+      inner.appendChild(field(it, 'stepsTitle', 'Heading for the steps (optional)', { hint: 'How to install' }));
+      rows(inner, 'Steps, shown as a numbered list (how to download, install, use)', it, 'steps', ['x'], ['Step'], '', 'Add a step', true);
+      inner.appendChild(gallery(it));
+      inner.appendChild(field(it, 'galleryTitle', 'Heading for these pictures (optional)', { hint: 'Screenshots' }));
       rows(inner, 'Details (label and value)', it, 'facts', ['label', 'value'], ['Label', 'Value'], { label: '', value: '' }, 'Add a detail');
       rows(inner, 'Key numbers (number and what it means)', it, 'stats', ['value', 'label'], ['Number', 'What it means'], { value: '', label: '' }, 'Add a number');
       var tagProxy = { tags: (it.tags || []).join(', ') };
       inner.appendChild(field(tagProxy, 'tags', 'Tags (separated by commas)', { hint: 'Python, NLP, Flutter', onchange: function (v) { it.tags = v.split(',').map(function (x) { return x.trim(); }).filter(Boolean); } }));
-      rows(inner, 'Buttons (text and link)', it, 'links', ['label', 'url'], ['Button text', 'https://… or files/name.pdf'], { label: '', url: '' }, 'Add a button');
+      rows(inner, 'Buttons (text and link): download, website, GitHub, PDF, WhatsApp', it, 'links', ['label', 'url'], ['Button text', 'https://… or files/name.pdf'], { label: '', url: '' }, 'Add a button');
+      var tick = h('input', { type: 'checkbox' }); tick.checked = !!it.featured;
+      tick.addEventListener('change', function () { if (tick.checked) it.featured = true; else delete it.featured; changed(); });
+      var lab = h('label', { class: 'check' }, [tick]); lab.appendChild(document.createTextNode('Also show this entry on the home page'));
+      inner.appendChild(lab);
+      // send the entry to another section or sub-section
+      var places = [['', 'It stays here']], move = { to: '' };
+      data.sections.forEach(function (S, si) { S.groups.forEach(function (G, gi) {
+        if (kindOf(S, G) === 'chips' || G.items === items) return;
+        places.push([si + ':' + gi, S.label + (G.title ? ' › ' + G.title : '')]);
+      }); });
+      if (places.length > 1) inner.appendChild(choice(move, 'to', 'Move this entry to', places, function () {
+        if (!move.to) return;
+        var at = move.to.split(':'), S = data.sections[+at[0]], G = S.groups[+at[1]];
+        items.splice(items.indexOf(it), 1); G.items.push(it); open.set(S, true); open.set(G, true);
+        redraw(); show(entryRoute(S, it));
+      }));
     }, function () { show(entryRoute(s, it)); });
   }
 
@@ -299,9 +369,10 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
       }
       inner.appendChild(h('p', { class: 'cap', text: 'Entries' }));
       g.items.forEach(function (x, i) { inner.appendChild(itemBox(sec, g.items, i)); });
-      inner.appendChild(h('div', { class: 'add' }, [h('button', { class: 'b sm', type: 'button', text: '+ Add entry', onclick: function () {
-        var it = blankEntry(); g.items.push(it); open.set(it, true); redraw(); show(entryRoute(sec, it));
-      } })]));
+      function adder(text, make) { return h('button', { class: 'b sm', type: 'button', text: text, onclick: function () {
+        var it = make(); g.items.push(it); open.set(it, true); redraw(); show(entryRoute(sec, it));
+      } }); }
+      inner.appendChild(h('div', { class: 'add' }, [adder('+ Add entry', blankEntry), adder('+ Add app or product', appEntry)]));
     });
   }
 
@@ -364,7 +435,9 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
      'Every entry has its own page: a picture, the title, the full description, details, key numbers and buttons.',
      'Pictures you choose here are stored inside content.js, so there is only ever one file to replace.',
      'Press "Download content.js" when you are happy, then replace the old content.js in your website folder with the downloaded file. On GitHub: open the repository, Add file, Upload files, drop the new content.js, Commit changes.',
-     'To link a PDF, put it in the "files" folder and type files/its-name.pdf as the button link.'].forEach(function (t) { ol.appendChild(h('li', { text: t })); });
+     'For an app or product use "+ Add app or product": it comes with steps, details and download buttons ready to fill in. Empty rows are not shown on the site.',
+     'With many entries the section page gets a search box and tag buttons by itself; give your entries tags so visitors can filter.',
+     'To link a PDF, put it in the "files" folder and type files/its-name.pdf as the button link. Large downloads (apps, installers) belong in a GitHub release; paste the release link as the button link.'].forEach(function (t) { ol.appendChild(h('li', { text: t })); });
     help.appendChild(ol); out.appendChild(help);
 
     out.appendChild(h('h2', { class: 'part', text: 'Home page' }));
@@ -378,6 +451,7 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
         choice(p, 'buttonTarget', 'Main button opens', data.sections.map(function (s) { return [s.id, s.label]; }))
       ]));
       rows(inner, 'Small labels under the introduction', p, 'highlights', ['x'], ['Label'], '', 'Add a label');
+      inner.appendChild(field(p, 'featuredTitle', 'Heading above entries marked for the home page', { hint: 'Selected work' }));
       inner.appendChild(field(p, 'footer', 'Line at the very bottom'));
     }, function () { show('#/'); }));
     var glanceKey = p.glance || (p.glance = []);
@@ -438,6 +512,20 @@ label.f small, .hint { display: block; font-weight: 400; font-size: 13px; color:
   });
   document.getElementById('tab').addEventListener('click', function () {
     var on = document.body.classList.toggle('show-view'); this.textContent = on ? 'Back to editing' : 'Show preview'; if (on) push();
+  });
+  document.getElementById('openfile').addEventListener('change', function () {
+    var input = this, f = input.files && input.files[0]; if (!f) return;
+    var reader = new FileReader();
+    reader.onload = function () {
+      try {
+        var text = String(reader.result), next = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+        if (!next || !next.profile || !next.sections) throw new Error('not a portfolio file');
+        data = next; restored = false; route = '#/'; redraw();
+        setTimeout(function () { status.textContent = 'Opened ' + f.name + '. Download it to use it on the site.'; }, 400);
+      } catch (e) { status.textContent = 'That file could not be read as a content.js made by this editor.'; }
+      input.value = '';
+    };
+    reader.readAsText(f);
   });
   view.addEventListener('load', push);
 
